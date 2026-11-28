@@ -318,10 +318,17 @@ export class ChargingSession {
 	 */
 	private static async resolveActiveByDevice(
 		deviceId: number,
-		client: ChargePoint
+		client: ChargePoint,
+		trace: string[] = []
 	): Promise<ChargingSession | null> {
 		const userStatus = await client.getUserChargingStatus();
 		let chargerStatus: HomeChargerStatus | null = null;
+
+		if (!userStatus) {
+			trace.push('driver plane: getUserChargingStatus returned no active session');
+		} else if (!(userStatus.sessionId > 0)) {
+			trace.push(`driver plane: unusable sessionId ${String(userStatus.sessionId)}`);
+		}
 
 		if (userStatus && userStatus.sessionId > 0) {
 			const session = await client.getChargingSession(userStatus.sessionId);
@@ -348,6 +355,13 @@ export class ChargingSession {
 					session._ensureOutletNumber(1);
 					return session;
 				}
+				trace.push(
+					`driver plane: session ${userStatus.sessionId} has no device_id and device plane reports ${chargerStatus ? chargerStatus.chargingStatus : 'unavailable'}, not CHARGING`
+				);
+			} else {
+				trace.push(
+					`driver plane: session ${userStatus.sessionId} belongs to device ${session.deviceId}, not ${deviceId}`
+				);
 			}
 		}
 
@@ -361,6 +375,11 @@ export class ChargingSession {
 			return session;
 		}
 
+		trace.push(
+			chargerStatus
+				? `device plane: charger ${deviceId} reports ${chargerStatus.chargingStatus} with no sessionId`
+				: `device plane: getHomeChargerStatus(${deviceId}) failed`
+		);
 		return null;
 	}
 
@@ -383,9 +402,10 @@ export class ChargingSession {
 		// so the previous default of portNumber=1/sessionId=0 could never stop a real
 		// session. Resolve the active session first, then issue the stop with its real
 		// identifiers (mirrors python-chargepoint's ChargingSession.stop()).
-		const session = await ChargingSession.resolveActiveByDevice(deviceId, client);
+		const trace: string[] = [];
+		const session = await ChargingSession.resolveActiveByDevice(deviceId, client, trace);
 		if (!session) {
-			throw new UnresolvedSessionError(deviceId);
+			throw new UnresolvedSessionError(deviceId, undefined, trace);
 		}
 		await session.stop();
 	}

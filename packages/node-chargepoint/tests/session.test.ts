@@ -553,6 +553,11 @@ describe('ChargingSession.stopByDevice()', () => {
 		expect(error).toBeInstanceOf(UnresolvedSessionError);
 		expect(error).not.toBeInstanceOf(NoActiveSessionError);
 		expect(error.deviceId).toBe(TEST_DEVICE_ID);
+		// Says which lookup came back empty, so a log line is enough to tell them apart.
+		expect(error.diagnostics).toEqual([
+			'driver plane: getUserChargingStatus returned no active session',
+			`device plane: charger ${TEST_DEVICE_ID} reports NOT_CHARGING with no sessionId`,
+		]);
 	});
 
 	it('throws UnresolvedSessionError when the device-plane lookup itself fails', async () => {
