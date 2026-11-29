@@ -908,7 +908,7 @@ export class SunkeepService {
 				log.info('Externally-started charging already stopped');
 			} else if (err instanceof UnresolvedSessionError) {
 				log.warn(
-					{ reason },
+					{ reason, diagnostics: err.diagnostics },
 					'Could not resolve an active ChargePoint session to stop (not visible over REST) — relying on minimum-amps clamp'
 				);
 			} else {
@@ -1477,6 +1477,7 @@ export class SunkeepService {
 					// surfaces auto-started sessions over WebSocket). Nothing more we can do via
 					// the API — the MIN_AMPS clamp below is the remaining mitigation.
 					log[isRetryOfKnownUnresolvedStop ? 'debug' : 'warn'](
+						{ diagnostics: err.diagnostics },
 						'Device-level stop could not resolve an active session over REST — relying on minimum-amps clamp'
 					);
 				} else {

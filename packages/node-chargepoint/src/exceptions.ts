@@ -81,7 +81,9 @@ export class NoActiveSessionError extends CommunicationError {
 export class UnresolvedSessionError extends APIError {
 	constructor(
 		public readonly deviceId: number,
-		message = `Could not resolve an active charging session for device ${deviceId}. The driver plane (getUserChargingStatus) returned no session and the device plane (getHomeChargerStatus) did not surface a session id. The device may not be charging, or the session may have been started in a way that is not visible to this account.`
+		message = `Could not resolve an active charging session for device ${deviceId}. The driver plane (getUserChargingStatus) returned no session and the device plane (getHomeChargerStatus) did not surface a session id. The device may not be charging, or the session may have been started in a way that is not visible to this account.`,
+		/** Which lookups came back empty and why — for logs; not a stable format. */
+		public readonly diagnostics: string[] = []
 	) {
 		super(message);
 		this.name = 'UnresolvedSessionError';

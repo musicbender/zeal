@@ -318,10 +318,17 @@ export class ChargingSession {
 	 */
 	private static async resolveActiveByDevice(
 		deviceId: number,
-		client: ChargePoint
+		client: ChargePoint,
+		trace: string[] = []
 	): Promise<ChargingSession | null> {
 		const userStatus = await client.getUserChargingStatus();
 		let chargerStatus: HomeChargerStatus | null = null;
+
+		if (!userStatus) {
+			trace.push('driver plane: getUserChargingStatus returned no active session');
+		} else if (!(userStatus.sessionId > 0)) {
+			trace.push(`driver plane: unusable sessionId ${String(userStatus.sessionId)}`);
+		}
 
 		if (userStatus && userStatus.sessionId > 0) {
 			const session = await client.getChargingSession(userStatus.sessionId);
@@ -330,6 +337,9 @@ export class ChargingSession {
 			// with two chargers). Only accept it when it belongs to this device, otherwise
 			// we could stop the wrong charger. Fall through to the device plane on mismatch.
 			if (session.deviceId === deviceId) {
+				// driver-bff can echo device_id but still omit outlet_number; a stop sent with
+				// portNumber 0 can't target the charger's only outlet.
+				session._ensureOutletNumber(1);
 				return session;
 			}
 			if (session.deviceId === 0) {
@@ -345,6 +355,13 @@ export class ChargingSession {
 					session._ensureOutletNumber(1);
 					return session;
 				}
+				trace.push(
+					`driver plane: session ${userStatus.sessionId} has no device_id and device plane reports ${chargerStatus ? chargerStatus.chargingStatus : 'unavailable'}, not CHARGING`
+				);
+			} else {
+				trace.push(
+					`driver plane: session ${userStatus.sessionId} belongs to device ${session.deviceId}, not ${deviceId}`
+				);
 			}
 		}
 
@@ -358,6 +375,11 @@ export class ChargingSession {
 			return session;
 		}
 
+		trace.push(
+			chargerStatus
+				? `device plane: charger ${deviceId} reports ${chargerStatus.chargingStatus} with no sessionId`
+				: `device plane: getHomeChargerStatus(${deviceId}) failed`
+		);
 		return null;
 	}
 
@@ -380,9 +402,10 @@ export class ChargingSession {
 		// so the previous default of portNumber=1/sessionId=0 could never stop a real
 		// session. Resolve the active session first, then issue the stop with its real
 		// identifiers (mirrors python-chargepoint's ChargingSession.stop()).
-		const session = await ChargingSession.resolveActiveByDevice(deviceId, client);
+		const trace: string[] = [];
+		const session = await ChargingSession.resolveActiveByDevice(deviceId, client, trace);
 		if (!session) {
-			throw new UnresolvedSessionError(deviceId);
+			throw new UnresolvedSessionError(deviceId, undefined, trace);
 		}
 		await session.stop();
 	}
@@ -432,6 +455,7 @@ export class ChargingSession {
 				const session = await client.getChargingSession(status.sessionId);
 
 				if (session.deviceId === deviceId) {
+					session._ensureOutletNumber(1);
 					return session;
 				}
 
