@@ -1,3 +1,9 @@
+## [v0.12.4](https://github.com/musicbender/zeal/releases/tag/node-chargepoint@v0.12.4) — 2026-11-29
+
+- fix(node-chargepoint): scope cp-* headers to hcpoHcm so stop can resolve sessions ([#111](https://github.com/musicbender/zeal/pull/111)) by @musicbender
+
+---
+
 ## [v0.12.3](https://github.com/musicbender/zeal/releases/tag/node-chargepoint@v0.12.3) — 2026-11-25
 
 - docs(node-chargepoint): update AGENTS.md for the monorepo; untrack stray worktree gitlink ([#110](https://github.com/musicbender/zeal/pull/110)) by @musicbender
