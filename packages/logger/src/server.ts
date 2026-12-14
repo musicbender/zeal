@@ -33,6 +33,36 @@ function makeJournaldStream(): Writable {
 	});
 }
 
+// Field names that may hold credentials. Redacted wherever they show up in the logged
+// object: at the top level, one level down (e.g. `{ config: { password } }`), inside an
+// error's response `body` (node-chargepoint's CommunicationError keeps the raw body), and in
+// request/response `headers`. Free-text messages are not covered here — the sunkeep health
+// check scrubs those separately before logs leave the Pi.
+const SECRET_KEYS = [
+	'access_token',
+	'refresh_token',
+	'id_token',
+	'client_secret',
+	'password',
+	'token',
+	'coulombToken',
+	'coulomb_sess',
+	'authorization',
+	'cookie',
+	'apiKey',
+	'api_key',
+];
+
+export const REDACT_PATHS = SECRET_KEYS.flatMap((key) => [
+	key,
+	`*.${key}`,
+	`err.body.${key}`,
+	`err.body.*.${key}`,
+	`*.headers.${key}`,
+]);
+
+const redact = { paths: REDACT_PATHS, censor: '[REDACTED]' };
+
 function createServerLogger(): RepoLogger {
 	const isVercel = !!process.env.VERCEL;
 	const level = process.env.LOG_LEVEL ?? (process.env.NODE_ENV !== 'production' ? 'debug' : 'info');
@@ -43,12 +73,13 @@ function createServerLogger(): RepoLogger {
 		// Running under systemd: prefix each JSON line with the syslog level marker
 		// so journald assigns correct PRIORITY. Takes priority over pino-pretty so
 		// the Pi's log viewer sees ERROR/WARN instead of INFO for everything.
-		return pino({ level }, makeJournaldStream()) as unknown as RepoLogger;
+		return pino({ level, redact }, makeJournaldStream()) as unknown as RepoLogger;
 	}
 
 	if (isDev && !isVercel) {
 		return pino({
 			level,
+			redact,
 			transport: {
 				target: 'pino-pretty',
 				options: {
@@ -61,7 +92,7 @@ function createServerLogger(): RepoLogger {
 		}) as unknown as RepoLogger;
 	}
 
-	return pino({ level }) as unknown as RepoLogger;
+	return pino({ level, redact }) as unknown as RepoLogger;
 }
 
 const key = GLOBAL_KEY as unknown as string;
