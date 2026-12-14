@@ -23,3 +23,19 @@ export function readSunkeepConfig(): SunkeepConfig {
 		soeHysteresis: Number(process.env.SUNKEEP_SOE_HYSTERESIS ?? '15'),
 	};
 }
+
+/** Setting key holding the last enable/disable choice made through the API. */
+export const SUNKEEP_ENABLED_SETTING_KEY = 'sunkeep_enabled';
+
+/**
+ * Decides whether sunkeep starts enabled on boot.
+ *
+ * `SUNKEEP_ENABLED=false` is a hard kill switch. Otherwise the last choice made through
+ * POST /sunkeep/enable|disable wins, so a manual disable (e.g. a week of grid charging)
+ * survives deploys and reboots instead of silently re-enabling. With no stored choice,
+ * sunkeep starts enabled.
+ */
+export function resolveStartupEnabled(envEnabled: boolean, stored: string | null): boolean {
+	if (!envEnabled) return false;
+	return stored !== 'false';
+}

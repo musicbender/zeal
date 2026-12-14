@@ -1,5 +1,6 @@
 import { initLogger } from '@repo/logger/server';
 import type { FastifyInstance } from 'fastify';
+import { SUNKEEP_ENABLED_SETTING_KEY } from './sunkeep.config.js';
 import type { SunkeepService } from './sunkeep.service.js';
 
 const log = initLogger('sunkeep.routes');
@@ -53,14 +54,31 @@ export async function registerSunkeepRoutes(
 		}
 	});
 
+	// Persist the enable/disable choice so it survives restarts and deploys. A failed write
+	// only loses persistence, not the toggle itself, so it's logged rather than surfaced.
+	const persistEnabled = async (enabled: boolean): Promise<void> => {
+		const value = String(enabled);
+		await prisma.setting
+			.upsert({
+				where: { key: SUNKEEP_ENABLED_SETTING_KEY },
+				update: { value },
+				create: { key: SUNKEEP_ENABLED_SETTING_KEY, value },
+			})
+			.catch((err: unknown) => {
+				log.warn({ err, enabled }, 'Failed to persist sunkeep enabled setting');
+			});
+	};
+
 	server.post('/sunkeep/enable', async () => {
 		service.enable();
+		await persistEnabled(true);
 		return service.getStatus();
 	});
 
 	server.post('/sunkeep/disable', async (_req, reply) => {
 		try {
 			await service.disable();
+			await persistEnabled(false);
 			return service.getStatus();
 		} catch (err) {
 			log.error({ err }, 'Disable failed');

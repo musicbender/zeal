@@ -8,7 +8,11 @@ import {
 	LoginError,
 } from 'node-chargepoint';
 import type { PrismaService } from '../prisma/prisma.service.js';
-import { readSunkeepConfig } from './sunkeep.config.js';
+import {
+	readSunkeepConfig,
+	resolveStartupEnabled,
+	SUNKEEP_ENABLED_SETTING_KEY,
+} from './sunkeep.config.js';
 import { registerSunkeepRoutes } from './sunkeep.routes.js';
 import { SunkeepScheduler } from './sunkeep.scheduler.js';
 import { SunkeepService } from './sunkeep.service.js';
@@ -47,9 +51,10 @@ export async function registerSunkeepPlugin(
 	const config = readSunkeepConfig();
 
 	// Read both persisted tokens up-front so clients can be constructed with them.
-	const [storedCpToken, storedTeslaToken] = await Promise.all([
+	const [storedCpToken, storedTeslaToken, storedEnabled] = await Promise.all([
 		readSetting(prismaService, CP_TOKEN_KEY),
 		readSetting(prismaService, TESLA_TOKEN_KEY),
+		readSetting(prismaService, SUNKEEP_ENABLED_SETTING_KEY),
 	]);
 
 	const chargePoint = await ChargePoint.create(config.chargePointUsername, {
@@ -118,8 +123,12 @@ export async function registerSunkeepPlugin(
 	const service = new SunkeepService(chargePoint, powerwall, prismaService, config);
 	const scheduler = new SunkeepScheduler(service);
 
-	if (config.sunkeepEnabled) {
+	if (resolveStartupEnabled(config.sunkeepEnabled, storedEnabled)) {
 		service.enable();
+	} else if (!config.sunkeepEnabled) {
+		log.info('Sunkeep starting disabled — SUNKEEP_ENABLED=false');
+	} else {
+		log.info('Sunkeep starting disabled — last disabled via API (POST /sunkeep/enable to resume)');
 	}
 
 	server.addHook('onReady', async () => {

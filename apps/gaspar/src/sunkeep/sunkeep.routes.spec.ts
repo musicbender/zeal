@@ -39,6 +39,9 @@ const mockPrisma = {
 		findUnique: vi.fn().mockResolvedValue(null),
 		count: vi.fn().mockResolvedValue(0),
 	},
+	setting: {
+		upsert: vi.fn().mockResolvedValue({}),
+	},
 };
 
 describe('Sunkeep routes', () => {
@@ -72,6 +75,38 @@ describe('Sunkeep routes', () => {
 		const res = await app.inject({ method: 'POST', url: '/sunkeep/disable' });
 		expect(res.statusCode).toBe(200);
 		expect(mockService.disable).toHaveBeenCalledOnce();
+	});
+
+	it('POST /sunkeep/enable persists the choice', async () => {
+		await app.inject({ method: 'POST', url: '/sunkeep/enable' });
+		expect(mockPrisma.setting.upsert).toHaveBeenCalledWith({
+			where: { key: 'sunkeep_enabled' },
+			update: { value: 'true' },
+			create: { key: 'sunkeep_enabled', value: 'true' },
+		});
+	});
+
+	it('POST /sunkeep/disable persists the choice', async () => {
+		await app.inject({ method: 'POST', url: '/sunkeep/disable' });
+		expect(mockPrisma.setting.upsert).toHaveBeenCalledWith({
+			where: { key: 'sunkeep_enabled' },
+			update: { value: 'false' },
+			create: { key: 'sunkeep_enabled', value: 'false' },
+		});
+	});
+
+	it('POST /sunkeep/disable does not persist when the disable fails', async () => {
+		mockService.disable.mockRejectedValueOnce(new Error('boom'));
+		const res = await app.inject({ method: 'POST', url: '/sunkeep/disable' });
+		expect(res.statusCode).toBe(500);
+		expect(mockPrisma.setting.upsert).not.toHaveBeenCalled();
+	});
+
+	it('POST /sunkeep/enable still succeeds when persisting fails', async () => {
+		mockPrisma.setting.upsert.mockRejectedValueOnce(new Error('db down'));
+		const res = await app.inject({ method: 'POST', url: '/sunkeep/enable' });
+		expect(res.statusCode).toBe(200);
+		expect(mockService.enable).toHaveBeenCalledOnce();
 	});
 
 	it('POST /sunkeep/charge/start calls service.manualStartSession()', async () => {
