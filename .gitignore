@@ -75,3 +75,6 @@ pnpm-debug.log*
 # node-chargepoint
 .env.e2e
 *.tsbuildinfo
+
+# sunkeep health check scratch (CI only)
+.sunkeep-health/
