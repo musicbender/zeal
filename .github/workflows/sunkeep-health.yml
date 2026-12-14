@@ -1,0 +1,207 @@
+name: Sunkeep Health
+
+# Weekly health check for sunkeep: exports gaspar's journal from the Pi and the charging_event
+# table, flags anything abnormal (apps/gaspar/scripts/sunkeep-health), has Claude triage the
+# findings against the code with read-only tools, and files GitHub issues.
+#
+# This repo is public, so everything here is built to keep raw data out of public view:
+# - logs are scrubbed and encrypted on the Pi before upload (artifacts are public),
+# - steps print counts only (workflow logs are public),
+# - Claude has no GitHub or shell access; publish.ts applies its decisions and re-scrubs text.
+# Full results (digest, Claude's output, the issue plan) are in the encrypted
+# `sunkeep-health-results` artifact. Decrypt with:
+#   openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:SUNKEEP_HEALTH_KEY \
+#     -in results.tgz.enc | tar -xz
+#
+# Setup: see apps/gaspar/docs/sunkeep-health.md.
+
+on:
+  # Enable once a dry run looks right. Mondays 15:41 UTC.
+  # schedule:
+  #   - cron: '41 15 * * 1'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Plan issues without creating them (results go to the encrypted artifact)
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: sunkeep-health
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    name: Export journal from the Pi
+    runs-on: [self-hosted, magus]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: apps/gaspar/scripts/sunkeep-health
+
+      - name: Export, scrub and encrypt the last 8 days
+        env:
+          SUNKEEP_HEALTH_KEY: ${{ secrets.SUNKEEP_HEALTH_KEY }}
+        run: apps/gaspar/scripts/sunkeep-health/collect-logs.sh "${{ runner.temp }}/sunkeep-health" 8
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sunkeep-journal
+          path: ${{ runner.temp }}/sunkeep-health/journal.tgz.enc
+          retention-days: 3
+          if-no-files-found: error
+
+  triage:
+    name: Digest, triage and publish
+    needs: collect
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      issues: write
+      id-token: write # Anthropic workload identity federation
+    steps:
+      - run: echo "WORK=$RUNNER_TEMP/sunkeep-health" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        with:
+          # Claude reads this checkout; keep the GitHub token out of .git/config.
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile --filter gaspar...
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: sunkeep-journal
+          path: ${{ runner.temp }}/sunkeep-health
+
+      - name: Decrypt journal
+        env:
+          SUNKEEP_HEALTH_KEY: ${{ secrets.SUNKEEP_HEALTH_KEY }}
+        run: |
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:SUNKEEP_HEALTH_KEY \
+            -in "$WORK/journal.tgz.enc" | tar -xz -C "$WORK"
+
+      - name: Audit charging_event (read-only role)
+        working-directory: apps/gaspar
+        env:
+          SUNKEEP_AUDIT_DATABASE_URL: ${{ secrets.SUNKEEP_AUDIT_DATABASE_URL }}
+        run: |
+          if [ -z "$SUNKEEP_AUDIT_DATABASE_URL" ]; then
+            echo "::warning::SUNKEEP_AUDIT_DATABASE_URL is not set — skipping the database audit"
+            exit 0
+          fi
+          # Errors can include connection details, so keep stderr out of the public log.
+          if ! pnpm exec tsx scripts/sunkeep-health/audit-db.ts --out "$WORK/rows.json" 2>"$WORK/audit-db.err"; then
+            rm -f "$WORK/rows.json"
+            echo "::warning::Database audit failed — details in the encrypted results artifact"
+          fi
+
+      - name: Build digest
+        id: digest
+        working-directory: apps/gaspar
+        run: |
+          pnpm exec tsx scripts/sunkeep-health/build-digest.ts \
+            --journal "$WORK/journal.ndjson" \
+            --journal-oldest "$WORK/journal-oldest.txt" \
+            --db "$WORK/rows.json" \
+            --out-dir "$WORK/out" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Fetch GitHub OIDC token
+        if: steps.digest.outputs.findings != '0'
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const token = await core.getIDToken('https://api.anthropic.com');
+            core.setSecret(token);
+            core.exportVariable('ANTHROPIC_OIDC_JWT', token);
+
+      - name: Triage findings with Claude
+        if: steps.digest.outputs.findings != '0'
+        timeout-minutes: 25
+        env:
+          DISABLE_TELEMETRY: '1'
+          DISABLE_ERROR_REPORTING: '1'
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
+        run: |
+          ACCESS_TOKEN=$(curl -sS https://api.anthropic.com/v1/oauth/token \
+            -H "content-type: application/json" \
+            --data @- <<JSON | jq -er '.access_token // error("token exchange failed")'
+          {
+            "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+            "assertion": "$ANTHROPIC_OIDC_JWT",
+            "federation_rule_id": "fdrl_01J9HSvmU4qTuEJtxFTPLtqQ",
+            "organization_id": "0d63f7b1-3e89-46f0-aff7-9ff03e08d497",
+            "service_account_id": "svac_01LUZsJ2hrosq8o9kuvh9hLF",
+            "workspace_id": "wrkspc_01HSHn3WHSc4v1YGpk1DUFDh"
+          }
+          JSON
+          )
+          echo "::add-mask::$ACCESS_TOKEN"
+
+          npm install -g @anthropic-ai/claude-code@2.1.346 >/dev/null 2>&1
+
+          mkdir -p .sunkeep-health
+          cp "$WORK/out/digest.json" .sunkeep-health/digest.json
+
+          # Read-only tools: Claude can't run commands, edit files or reach GitHub. Its only
+          # output is the decisions JSON, which publish.ts validates and applies.
+          if ! ANTHROPIC_AUTH_TOKEN="$ACCESS_TOKEN" claude -p \
+            "Read .claude/skills/sunkeep-triage.md and follow it exactly. The digest is .sunkeep-health/digest.json. Investigate every finding against the code in this repository, then end with the decisions JSON block." \
+            --model claude-opus-5-5 \
+            --max-turns 40 \
+            --allowedTools "Read,Grep,Glob" \
+            --disallowedTools "Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Task" \
+            --output-format json \
+            >"$WORK/out/claude.json" 2>"$WORK/out/claude.err"; then
+            echo "::warning::Claude triage failed — details in the encrypted results artifact"
+          fi
+          jq -r '"claude: turns=\(.num_turns // "?") cost_usd=\(.total_cost_usd // "?") error=\(.is_error // "?")"' \
+            "$WORK/out/claude.json" 2>/dev/null || true
+
+      - name: Publish issues and weekly report
+        if: always() && steps.digest.outcome == 'success'
+        working-directory: apps/gaspar
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '--dry-run' || '' }}
+        run: |
+          pnpm exec tsx scripts/sunkeep-health/publish.ts \
+            --digest "$WORK/out/digest.json" \
+            --claude-output "$WORK/out/claude.json" \
+            --repo "${{ github.repository }}" \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            --plan-out "$WORK/out/plan.json" \
+            $DRY_RUN
+
+      - name: Encrypt results
+        if: always()
+        env:
+          SUNKEEP_HEALTH_KEY: ${{ secrets.SUNKEEP_HEALTH_KEY }}
+        run: |
+          [ -d "$WORK/out" ] || exit 0
+          cp "$WORK"/audit-db.err "$WORK/out/" 2>/dev/null || true
+          tar -C "$WORK/out" -czf - . \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:SUNKEEP_HEALTH_KEY \
+              -out "$WORK/results.tgz.enc"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sunkeep-health-results
+          path: ${{ runner.temp }}/sunkeep-health/results.tgz.enc
+          retention-days: 30
+          if-no-files-found: ignore

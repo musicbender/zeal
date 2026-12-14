@@ -111,6 +111,7 @@ Project-specific reference skills in `.claude/skills/`. Invoke via the Skill too
 | `chargepoint`     | ChargePoint home charger integration in sunkeep            |
 | `discord`         | Discord bot setup, intents, or event handling              |
 | `worfbot`         | Adding slash commands or keyword triggers                  |
+| `sunkeep-triage`  | Triaging a sunkeep health-check digest (weekly workflow)   |
 
 ## Code Style
 
